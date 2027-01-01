@@ -9,7 +9,11 @@ YOLO 모델이 손(hand) 2개를 동시에 탐지하고, 두 손 중심 사이 �
 """
 
 import argparse
-import math
+import logging
+
+from detection_logic import ThiefState, is_close_pair
+
+logger = logging.getLogger(__name__)
 
 
 def parse_args():
@@ -17,8 +21,11 @@ def parse_args():
     parser.add_argument("--model", default="./best.pt", help="YOLO 가중치 경로 (기본: ./best.pt)")
     parser.add_argument("--source", default="./test2.mp4", help="입력 영상 경로 또는 카메라 인덱스 (예: 0)")
     parser.add_argument("--conf", type=float, default=0.35, help="탐지 신뢰도 임계값 (기본: 0.35)")
-    parser.add_argument("--distance-threshold", type=float, default=150.0,
-                        help="두 손 중심 거리 임계값, 픽셀 단위 (기본: 150)")
+    parser.add_argument("--distance-threshold", type=float, default=0.15,
+                        help="두 탐지 중심 거리 임계값, 프레임 너비 대비 비율 (기본: 0.15)")
+    parser.add_argument("--on-frames", type=int, default=3, help="조건 연속 충족 프레임 수 (기본: 3)")
+    parser.add_argument("--off-frames", type=int, default=10, help="조건 미충족 연속 프레임 수 (기본: 10)")
+    parser.add_argument("--verbose", action="store_true", help="프레임별 탐지 수 로깅")
     parser.add_argument("--output", default=None, help="주석 처리된 영상 저장 경로 (지정 시 저장)")
     parser.add_argument("--show", action=argparse.BooleanOptionalAction, default=True,
                         help="프레임을 화면에 표시 (기본: 표시, --no-show로 끄기)")
@@ -26,6 +33,7 @@ def parse_args():
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = parse_args()
 
     import cv2
@@ -55,30 +63,25 @@ def main():
             args.output, cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
         )
 
-    thief = False
+    thief_state = ThiefState(on_frames=args.on_frames, off_frames=args.off_frames)
     try:
         while cap.isOpened():
             ret, frame = cap.read()
             if not ret:
                 break
 
-            result = model.predict(frame, save=False, conf=args.conf, device=device)
-            boxes = result[0].boxes
-            print(len(boxes))
-            if len(boxes) == 2:
-                print("손 2개 인식!")
-                box_coordinates = boxes.xyxy.cpu().numpy()
-                xmin1, ymin1, xmax1, ymax1 = box_coordinates[0]
-                xmin2, ymin2, xmax2, ymax2 = box_coordinates[1]
-                centerx1 = (xmin1 + xmax1) / 2
-                centery1 = (ymin1 + ymax1) / 2
-                centerx2 = (xmin2 + xmax2) / 2
-                centery2 = (ymin2 + ymax2) / 2
-                distance = math.sqrt((centerx2 - centerx1) ** 2 + (centery2 - centery1) ** 2)
-                print(distance)
-                if distance <= args.distance_threshold:
-                    thief = True
-                    print(thief)
+            results = model.predict(frame, save=False, conf=args.conf, device=device)
+            if not results:
+                thief = thief_state.update(False)
+                boxes = []
+            else:
+                boxes = results[0].boxes
+                thief = thief_state.update(
+                    is_close_pair(boxes.xyxy.cpu().numpy().tolist(),
+                                  frame.shape[1], args.distance_threshold)
+                )
+                if args.verbose:
+                    logger.info("detections=%d thief=%s", len(boxes), thief)
 
             if thief:
                 height, width = frame.shape[:2]
@@ -107,7 +110,7 @@ def main():
         if args.show:
             cv2.destroyAllWindows()
 
-    print(thief)
+    print(thief_state.active)
 
 
 if __name__ == "__main__":
