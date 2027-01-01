@@ -34,6 +34,22 @@ python detect.py --model best.pt --source test2.mp4
 - `--output`: 주석 처리된 영상을 저장할 경로
 - `--no-show`: 화면 표시 끄기
 
+## best.pt 새로 만들기
+
+레포에는 학습 데이터와 `best.pt`가 없습니다 (`datasets/README.md` 참조). AI Hub
+**실내사람 이상행동** 데이터를 받아 아래 순서로 학습하면 `best.pt`가 생성됩니다.
+
+```bash
+pip install -r requirements.txt
+python prepare_dataset.py --data-root ./data --out datasets   # mp4 + XML -> YOLO 형식
+python train_yolo.py --data datasets/data.yaml --epochs 50    # -> best.pt
+python detect.py --model best.pt --source test2.mp4
+```
+
+- `prepare_dataset.py`는 XML의 `theft_start`/`theft_end` 박스를 추출합니다. `detect.py`의
+  "손 2개 근접" 판정은 손(hand) 라벨 데이터가 필요합니다.
+- 학습 노트북의 `best_model_weights2.pth`(torchvision)는 `detect.py`와 형식이 달라 사용할 수 없습니다.
+
 ## 주의사항
 
 - `best.pt`와 `test2.mp4`는 레포에 포함되어 있지 않습니다. 실행하려면 학습된 가중치와 테스트 영상을 직접 준비해야 합니다.
