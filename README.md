@@ -1,70 +1,114 @@
-# hand-proximity-detector — 손/객체 근접 이벤트 탐지 (실험)
+# hand-proximity-detector
 
-> **이름 변경 및 범위 정정 (2027-01-01):** 이 프로젝트는 원래 "절도 탐지"로 불렸지만,
-> 실제 구현은 **두 탐지 박스의 중심 거리가 임계값 이내이면 이벤트로 표시하는 근접 규칙**뿐입니다.
-> 손/사람 근접만으로 절도를 확정할 수 없으며, "훔치는 손"을 직접 탐지하는 모델도 없습니다.
-> 따라서 절도 확정 기능은 보류하고, 근접 이벤트 탐지 실험으로 이름을 바꾸었습니다.
-> 절도 행동(시간축) 모델 고도화는 별도 과제로 미룹니다.
+[![Python](https://img.shields.io/badge/Python-3.10+-blue)](https://www.python.org/)
+[![YOLO](https://img.shields.io/badge/YOLO-Ultralytics-green)](https://www.ultralytics.com/)
+[![Status](https://img.shields.io/badge/Status-experiment-orange)]()
 
-<img src='./thief.png'>
+**두 탐지 박스가 얼마나 가까이 있는지를 판정하는 근접 이벤트 탐지 실험**입니다.
+
+> **범위 정정 (2027-01-01):** 원래 "절도 탐지"로 불렸지만, 실제 구현은 중심 거리
+> 임계값 + 히스테리시스 판정 규칙뿐입니다. 손/사람 근접만으로 절도를 확정할 수
+> 없으며, "훔치는 손"을 직접 탐지하는 모델도 없습니다. 절도 행동(시간축) 모델
+> 고도화는 별도 과제로 미뤄 두었습니다.
+
+## 목차
+
+- [개요](#개요)
+- [구조](#구조)
+- [판정 로직](#판정-로직)
+- [사용법](#사용법)
+- [best.pt 새로 만들기](#bestpt-새로-만들기)
+- [테스트](#테스트)
+- [알려진 한계](#알려진-한계)
+- [이력](#이력)
 
 ## 개요
 
-- 데이터: AI Hub 실내사람 이상행동 데이터
-  https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&aihubDataSe=data&dataSetSn=71550
-- Google Colab에서 진행한 관계로 동영상 데이터는 6개만 뽑아서 활용
-- 데이터는 각 프레임별로 사진을 가져와 저장 후 3프레임씩 묶음
-- 라벨링은 XML 파일의 theft start/end 태그를 사용해 절도 시작과 끝의 데이터를 가져와 라벨링
+- YOLO 탐지 결과에서 **가장 가까운 두 박스 쌍**의 중심 거리를 계산합니다.
+- 거리가 프레임 너비 대비 비율(기본 `0.15`) 이내이면 이벤트 후보로 봅니다.
+- **히스테리시스**를 적용해 한 프레임의 깜빡임으로 상태가 바뀌지 않습니다.
+  - 조건 `on-frames`(기본 3) 연속 충족 → 이벤트 ON
+  - 조건 미충족 `off-frames`(기본 10) 연속 → 이벤트 OFF
+- 데이터 출처는 AI Hub **실내사람 이상행동** 데이터이며, 레포에는 가중치와
+  원본 영상이 포함되어 있지 않습니다.
 
-## 파일
+## 구조
 
-| 파일 | 설명 |
+```
+hand-proximity-detector/
+├── detect.py                    # YOLO 추론 + 근접 판정 CLI
+├── detection_logic.py           # 순수 판정 로직 (cv2/torch 없이 테스트 가능)
+├── prepare_dataset.py           # XML theft 구간 → YOLO 형식 변환
+├── train_yolo.py                # YOLO 학습
+├── tests/test_detection_logic.py
+├── reports/hand-dataset-feasibility.md   # 손 데이터셋(HaGRIDv2) 사용 가능성 조사
+├── datasets/README.md
+└── requirements.txt
+```
+
+## 판정 로직
+
+`detection_logic.py`는 의존성이 없어 단위 테스트로 검증합니다.
+
+| 함수 / 클래스 | 역할 |
 |---|---|
-| `절도탐지_학습.ipynb` | Colab에서 학습한 노트북 (ResNet50 + Conv3D + LSTM, torchvision 기반) |
-| `detect.py` | YOLO 기반 추론 스크립트 (손 2개 탐지 + 중심 거리 판정) |
-| `model.png` | 모델 구조도 |
-| `thief.png` | 결과 예시 이미지 |
+| `box_center(box)` | 박스 중심점 계산 |
+| `closest_pair_distance(boxes)` | 가장 가까운 쌍의 중심 거리 |
+| `is_close_pair(boxes, frame_width, threshold_ratio=0.15)` | 비율 임계값 판정 |
+| `ThiefState(on_frames, off_frames)` | 히스테리시스 상태 전이 |
 
 ## 사용법
 
 ```bash
 pip install -r requirements.txt
-python detect.py --model best.pt --source test2.mp4
+python detect.py --model best.pt --source test2.mp4 --no-show
 ```
 
-옵션:
+주요 옵션:
 
-- `--model`: YOLO 가중치 경로 (기본 `./best.pt`)
-- `--source`: 입력 영상 경로 또는 카메라 인덱스 (기본 `./test2.mp4`, 예: `0`)
-- `--conf`: 탐지 신뢰도 임계값 (기본 `0.35`)
-- `--distance-threshold`: 두 탐지 중심 거리 임계값, 프레임 너비 대비 비율 (기본 `0.15`)
-- `--output`: 주석 처리된 영상을 저장할 경로
-- `--no-show`: 화면 표시 끄기
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| `--model` | `./best.pt` | YOLO 가중치 경로 |
+| `--source` | `./test2.mp4` | 입력 영상 경로 또는 카메라 인덱스 (예: `0`) |
+| `--conf` | `0.35` | 탐지 신뢰도 임계값 |
+| `--distance-threshold` | `0.15` | 프레임 너비 대비 비율 (픽셀 고정값 아님) |
+| `--on-frames` | `3` | 이벤트 켜짐에 필요한 연속 충족 프레임 수 |
+| `--off-frames` | `10` | 이벤트 꺼짐에 필요한 연속 미충족 프레임 수 |
+| `--verbose` | — | 프레임별 탐지 수 로깅 |
+| `--output` | — | 주석 처리된 영상 저장 경로 |
 
 ## best.pt 새로 만들기
 
-레포에는 학습 데이터와 `best.pt`가 없습니다 (`datasets/README.md` 참조). AI Hub
-**실내사람 이상행동** 데이터를 받아 아래 순서로 학습하면 `best.pt`가 생성됩니다.
-
 ```bash
-pip install -r requirements.txt
 python prepare_dataset.py --data-root ./data --out datasets   # mp4 + XML -> YOLO 형식
 python train_yolo.py --data datasets/data.yaml --epochs 50    # -> best.pt
 python detect.py --model best.pt --source test2.mp4
 ```
 
-- `prepare_dataset.py`는 XML의 `theft_start`/`theft_end` 박스를 추출합니다. `detect.py`의
-  "손 2개 근접" 판정은 손(hand) 라벨 데이터가 필요합니다.
-- 학습 노트북의 `best_model_weights2.pth`(torchvision)는 `detect.py`와 형식이 달라 사용할 수 없습니다.
+- `prepare_dataset.py`는 XML의 `theft_start`/`theft_end` 박스(사람 박스)를
+  추출하므로, 손(`hand`) 판정을 재현하려면 손 라벨 데이터셋이 별도로 필요합니다.
+  가능성은 [`reports/hand-dataset-feasibility.md`](reports/hand-dataset-feasibility.md)에 정리했습니다.
+- `절도탐지_학습.ipynb`(ResNet50 + Conv3D + LSTM)는 Google Drive 전용 경로를
+  사용해 재현이 안 되며, 가중치 형식도 `detect.py`와 다릅니다.
 
-## 주의사항
+## 테스트
 
-- `best.pt`와 `test2.mp4`는 레포에 포함되어 있지 않습니다. 실행하려면 학습된 가중치와 테스트 영상을 직접 준비해야 합니다.
-- 학습 노트북(torchvision)과 추론 스크립트(Ultralytics YOLO)의 프레임워크가 서로 다릅니다. 추론 모델을 재현하려면 `detect.py`와 동일한 YOLO 학습 파이프라인이 필요합니다.
-- `.gitignore`에 `*.pt`, `*.mp4`가 포함되어 있어 앞으로의 가중치/영상 커밋은 차단됩니다. 공유가 필요하면 GitHub Release에 업로드하세요.
+```bash
+python -m pytest tests/ -q   # 4 passed
+```
 
-## 트러블 슈팅
+## 알려진 한계
 
-- 과제 진행 학습을 진행할 때 accuracy가 계속 일정하게 나오는 문제가 있었음
-  - 학습률 그리고 데이터 클래스 불균형의 문제
-- 학습률을 더 작게 조정, 그리고 절도 라벨링된 파일 개수와 동일하게 파일을 랜덤 샘플링하여 학습을 진행
+- **절도 확정이 아닙니다.** 근접 이벤트 후보 표시까지만 합니다.
+- 학습 라벨(`person`)과 추론 가정(`hand`)이 서로 달라, 기존 `best.pt`로는
+  손 판정을 재현할 수 없습니다.
+- 실제 YOLO 추론·영상 실행은 검증하지 않았습니다. 순수 로직 단위 테스트와
+  `--help` 동작만 확인했습니다.
+- `.gitignore`에 `*.pt`, `*.mp4`가 포함되어 가중치·영상은 커밋되지 않습니다.
+  공유가 필요하면 GitHub Release를 사용하세요.
+
+## 이력
+
+- T2: 판정 로직 분리, 히스테리시스, 너비 대비 비율 임계값, 로깅
+- T1: 손 데이터셋(HaGRIDv2) 사용 가능성 조사 — 절도 판정으로는 부적합 판정
+- 프로젝트명 변경: `Theft-detection` → `hand-proximity-detector`
