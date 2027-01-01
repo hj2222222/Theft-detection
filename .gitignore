@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Model weights / media (not versioned — upload via GitHub Release if shared)
+*.pt
+*.pth
+*.mp4
+*.avi
+*.mkv
